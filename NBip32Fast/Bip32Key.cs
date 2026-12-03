@@ -1,13 +1,25 @@
-﻿using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 
 namespace NBip32Fast;
 
-[StructLayout(LayoutKind.Sequential, Size = 64)]
-public ref struct Bip32Key
+/// <summary>
+/// An extended private key: 32-byte key || 32-byte chain code. A plain 64-byte value type: copies are independent,
+/// and it can live in arrays, fields and <c>stackalloc</c> spans (e.g. one key per tree depth).
+/// </summary>
+[InlineArray(Size)]
+public struct Bip32Key
 {
-    public unsafe Span<byte> Span => new(Unsafe.AsPointer(ref this), 64);
+    public const int Size = 64;
 
-    public unsafe ReadOnlySpan<byte> Key => new(Unsafe.AsPointer(ref this), 32);
-    public unsafe ReadOnlySpan<byte> ChainCode => new((byte*)Unsafe.AsPointer(ref this) + 32, 32);
+    private byte _element0;
+
+    [UnscopedRef]
+    public Span<byte> Span => this;
+
+    [UnscopedRef]
+    public readonly ReadOnlySpan<byte> Key => ((ReadOnlySpan<byte>)this)[..32];
+
+    [UnscopedRef]
+    public readonly ReadOnlySpan<byte> ChainCode => ((ReadOnlySpan<byte>)this)[32..];
 }

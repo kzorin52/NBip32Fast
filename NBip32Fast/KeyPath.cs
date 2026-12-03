@@ -20,9 +20,10 @@ public struct KeyPath(KeyPathElement[] elements) : IEquatable<KeyPath>
 
     private readonly string ToStringPrivate()
     {
-        if (Elements.Length == 0) return "m";
+        var elements = Elements.AsSpan(); // default(KeyPath) has no array
+        if (elements.Length == 0) return "m";
 
-        var maxLen = 2 + Elements.Length * 12;
+        var maxLen = 2 + elements.Length * 12;
 
         var sb = maxLen <= 1024
             ? new ValueStringBuilder(stackalloc char[maxLen])
@@ -30,11 +31,11 @@ public struct KeyPath(KeyPathElement[] elements) : IEquatable<KeyPath>
 
         sb.Append("m/");
 
-        for (var i = 0; i < Elements.Length; i++)
+        for (var i = 0; i < elements.Length; i++)
         {
             if (i != 0) sb.Append('/');
 
-            var num = Elements[i].Number;
+            var num = elements[i].Number;
 
             sb.AppendSpanFormattable(num & 0x7FFFFFFFu);
 
@@ -54,10 +55,18 @@ public struct KeyPath(KeyPathElement[] elements) : IEquatable<KeyPath>
 
     #region From string
 
+    /// <summary>
+    /// Parses <c>m/44'/0'/0/1</c>-style paths. The <c>m/</c> prefix is optional, <c>h</c> or <c>H</c> may mark a
+    /// hardened index, and empty segments are skipped. Every index must be a decimal number below 2^31.
+    /// </summary>
+    /// <exception cref="FormatException">A segment is not a decimal index below 2^31.</exception>
     public static KeyPath Parse(string keyPathStr)
     {
+        ArgumentNullException.ThrowIfNull(keyPathStr);
         var span = keyPathStr.AsSpan();
-        
+
+        // the input becomes the cached ToString only if it is already canonical ("m/44'/0'/0")
+        var canonical = true;
         switch (span)
         {
             case ['m', '/', ..]:
@@ -65,41 +74,59 @@ public struct KeyPath(KeyPathElement[] elements) : IEquatable<KeyPath>
                 break;
             case ['m']:
                 return new KeyPath([]) { _str = keyPathStr };
+            default:
+                canonical = false;
+                break;
         }
 
         if (span.IsEmpty)
-            return new KeyPath([]) { _str = keyPathStr };
+            return new KeyPath([]);
 
         var elements = new KeyPathElement[span.Count('/') + 1];
         var i = 0;
-        
+
         foreach (var range in span.Split('/'))
         {
             var segment = span[range];
-            if (segment.IsEmpty) continue;
+            if (segment.IsEmpty)
+            {
+                canonical = false; // e.g. "m/44'//0'"
+                continue;
+            }
 
-            var hardened = segment[^1] is '\'';
-            elements[i++] = new KeyPathElement(
-                ParseUInt32(hardened ? segment[..^1] : segment),
-                hardened
-            );
+            var hardened = segment[^1] is '\'' or 'h' or 'H';
+            if (hardened && segment[^1] is not '\'') canonical = false;
+
+            var digits = hardened ? segment[..^1] : segment;
+            if (digits.Length > 1 && digits[0] == '0') canonical = false;
+            elements[i++] = new KeyPathElement(ParseIndex(digits, keyPathStr), hardened);
         }
 
-        // e.g. "m/44'//0'"
         if (i != elements.Length)
             elements = elements.AsSpan(0, i).ToArray();
 
-        return new KeyPath(elements) { _str = keyPathStr };
+        return new KeyPath(elements) { _str = canonical ? keyPathStr : null };
     }
-    
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static uint ParseUInt32(ReadOnlySpan<char> span)
+    private static uint ParseIndex(ReadOnlySpan<char> digits, string path)
     {
-        var result = 0u;
-        foreach (var c in span)
-            result = result * 10 + (uint)(c - '0');
-        return result;
+        if (digits.IsEmpty || digits.Length > 10) throw InvalidIndex(path);
+
+        var result = 0ul;
+        foreach (var c in digits)
+        {
+            var digit = (uint)(c - '0');
+            if (digit > 9) throw InvalidIndex(path);
+            result = result * 10 + digit;
+        }
+
+        if (result >= KeyPathElement.HardenedOffset) throw InvalidIndex(path);
+        return (uint)result;
     }
+
+    private static FormatException InvalidIndex(string path) =>
+        new($"Invalid key path \"{path}\": every index must be a decimal number below 2^31, optionally followed by ', h or H.");
 
     public static implicit operator KeyPath(string str)
     {
@@ -114,8 +141,6 @@ public struct KeyPath(KeyPathElement[] elements) : IEquatable<KeyPath>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly bool Equals(ref readonly KeyPath other)
     {
-        if (_str != null && other._str != null) return _str == other._str;
-        
         return MemoryMarshal.AsBytes(Elements.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(other.Elements.AsSpan()));
     }
 

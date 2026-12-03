@@ -12,13 +12,13 @@ internal struct PublicKeyBuffer
 }
 
 /// <summary>
-/// Wraps a parent <see cref="Bip32Key"/> and lazily caches its serialized public key,
-/// so deriving many soft children of the same parent costs one EC multiplication total
-/// instead of one per child.
+/// A parent <see cref="Bip32Key"/> that lazily caches its serialized public key, so deriving many soft children of
+/// the same parent costs one EC multiplication in total instead of one per child. The parent key is copied in, so
+/// the variable it came from can be reused right away.
 /// </summary>
 public ref struct Bip32Parent
 {
-    private Bip32Key _key;
+    private readonly Bip32Key _key;
     private readonly IBip32Deriver _deriver;
     private PublicKeyBuffer _publicKey;
     private bool _hasPublicKey;
@@ -27,7 +27,7 @@ public ref struct Bip32Parent
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThan(deriver.PublicKeySize, PublicKeyBuffer.MaxPublicKeySize, nameof(deriver));
 
-        key.Span.CopyTo(_key.Span);
+        _key = key;
         _deriver = deriver;
     }
 

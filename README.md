@@ -26,13 +26,21 @@ var accounts = new List<byte[]>();
 var derResult = new Bip32Key();
 for (var i = 0u; i < 5u; i++)
 {
-    Ed25519HdKey.Instance.Derive(ref master, KeyPathElement.Hard(i), ref derResult);
+    Ed25519HdKey.Instance.Derive(in master, KeyPathElement.Hard(i), ref derResult);
     accounts.Add(Ed25519HdKey.Instance.GetPublic(derResult.Key));
 }
 ```
 
+`Bip32Key` is a plain 64-byte value type, so keys can be kept in arrays or `stackalloc` spans (e.g. one per tree depth),
+and every `Derive` accepts the same variable as parent and result.
+
+### Key paths
+`KeyPath.Parse` accepts `m/44'/0'/0'/0/0`, an optional `m/`, and `h`/`H` as hardened markers; it throws
+`FormatException` for anything that is not a decimal index below 2^31. Equal paths compare equal regardless of notation,
+and `ToString()` always returns the canonical `m/…'` form.
+
 ### Sibling scan (many children of one parent)
-When deriving many **soft** children of the same parent (e.g. scanning wallet addresses `m/44'/60'/0'/0/{i}`), wrap the parent in a `Bip32Parent`. It computes the parent public key once and reuses it for every child, instead of one EC multiplication per child — about **10x faster** for secp256k1:
+When deriving many **soft** children of the same parent (e.g. scanning wallet addresses `m/44'/60'/0'/0/{i}`), wrap the parent in a `Bip32Parent`. It computes the parent public key once and reuses it for every child, instead of one EC multiplication per child — about **10x faster** for secp256k1. It copies the parent key, so the source variable can be reused right away:
 
 ```cs
 var account = new Bip32Key();
@@ -75,8 +83,10 @@ Hardened indices work too (they simply take the regular path, since no public ke
 ### NistP256
 | Method            |       Mean |    Error |   StdDev | Ratio | RatioSD | Allocated | Alloc Ratio |
 |-------------------|-----------:|---------:|---------:|------:|--------:|----------:|------------:|
-| **NBip32FastKey** |   167.2 us |  0.53 us |  0.49 us |  1.00 |    0.00 |     608 B |        1.00 |
-| NetezosKey        | 1,483.8 us | 11.86 us | 10.51 us |  8.87 |    0.07 | 7029510 B |   11,561.69 |
+| **NBip32FastKey** |    71.45 us |   4.584 us | 0.251 us |  1.00 |    0.00 |   1.54 KB |        1.00 |
+| NetezosKey        | 1,961.57 us | 103.711 us | 5.685 us | 27.45 |    0.11 | 6961.5 KB |    4,523.21 |
+
+Public keys use the platform's P-256 (OpenSSL / CNG / Apple), so it runs everywhere .NET does.
 
 ### Parse + .ToString() KeyPath
 | Method              |      Mean |    Error |   StdDev | Ratio | RatioSD | Allocated | Alloc Ratio |

@@ -2,6 +2,10 @@
 
 namespace NBip32Fast.Interfaces;
 
+/// <summary>
+/// SLIP-0010 / BIP-32 private key derivation for one curve. Every <c>Derive</c> overload allows
+/// <c>parent</c> and <c>result</c> to be the same variable (in-place derivation).
+/// </summary>
 public interface IBip32Deriver
 {
     public int PublicKeySize { get; }
@@ -34,6 +38,12 @@ public interface IBip32Deriver
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void DeriveFromMasterKey(ReadOnlySpan<KeyPathElement> path, ref readonly Bip32Key masterKey, ref Bip32Key result)
     {
+        if (path.IsEmpty)
+        {
+            result = masterKey; // "m": the master key itself
+            return;
+        }
+
         Derive(in masterKey, path[0], ref result);
         for (var i = 1; i < path.Length; i++) Derive(in result, path[i], ref result);
     }

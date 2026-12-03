@@ -5,14 +5,29 @@ using System.Runtime.InteropServices;
 namespace NBip32Fast;
 
 [StructLayout(LayoutKind.Sequential)]
-public readonly struct KeyPathElement(uint number, bool hardened) : IEquatable<KeyPathElement>
+public readonly struct KeyPathElement : IEquatable<KeyPathElement>
 {
     internal const uint HardenedOffset = 0x80000000u;
 
     public static readonly KeyPathElement ZeroHard = new(0u, true);
     public static readonly KeyPathElement ZeroSoft = new(0u, false);
 
-    public readonly uint Number = hardened ? number + HardenedOffset : number;
+    /// <summary>The serialized BIP-32 index: hardened indices include the 2^31 offset.</summary>
+    public readonly uint Number;
+
+    /// <param name="number">Index below 2^31. A non-hardened <paramref name="number"/> of 2^31 or more is taken as a
+    /// raw serialized index (hardened bit included).</param>
+    /// <param name="hardened">Add the 2^31 hardened offset.</param>
+    public KeyPathElement(uint number, bool hardened)
+    {
+        if (hardened)
+        {
+            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(number, HardenedOffset);
+            number += HardenedOffset;
+        }
+
+        Number = number;
+    }
 
     public bool Hardened
     {
@@ -61,7 +76,7 @@ public readonly struct KeyPathElement(uint number, bool hardened) : IEquatable<K
         return obj is KeyPathElement other && Equals(other);
     }
 
-    bool IEquatable<KeyPathElement>.Equals(KeyPathElement other)
+    public bool Equals(KeyPathElement other)
     {
         return Number == other.Number;
     }

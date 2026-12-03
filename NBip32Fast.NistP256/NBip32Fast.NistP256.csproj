@@ -16,8 +16,7 @@
 	<PropertyGroup>
 		<PackageLicenseFile>LICENSE.txt</PackageLicenseFile>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
-		<Version>2.0.7</Version>
-		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+		<Version>2.1.0</Version>
 	</PropertyGroup>
 
 	<ItemGroup>
@@ -27,7 +26,6 @@
 
 	<ItemGroup>
 		<PackageReference Include="Nethermind.Numerics.Int256" Version="1.5.0" />
-		<PackageReference Include="NistP256Net" Version="1.0.0" />
 	</ItemGroup>
 
 	<ItemGroup>

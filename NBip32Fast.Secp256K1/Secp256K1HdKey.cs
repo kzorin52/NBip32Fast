@@ -19,20 +19,12 @@ public sealed class Secp256K1HdKey : IBip32Deriver
         var resultSpan = result.Span;
         HMACSHA512.HashData(CurveBytes, seed, resultSpan);
 
-        while (true)
+        // SLIP-0010: while I_L is not a valid key (probability < 2^-127), S := I and hash again
+        Span<byte> previous = stackalloc byte[Bip32Key.Size];
+        while (!SecP256k1Native.VerifyPrivateKey(resultSpan[..32]))
         {
-            if (SecP256k1Native.VerifyPrivateKey(resultSpan[..32])) return;
-            
-// ReSharper disable once StackAllocInsideLoop because of extremely low probability of hash to be >N
-// probablity is around 2^-128
-#pragma warning disable CA2014
-            Span<byte> retryData = stackalloc byte[33];
-            
-            // SLIP-0010 retry: HMAC(Curve, 0x01 || IR)
-            retryData[0] = 0x01;
-            resultSpan[32..].CopyTo(retryData[1..]);
-            
-            HMACSHA512.HashData(CurveBytes, retryData, resultSpan);
+            resultSpan.CopyTo(previous);
+            HMACSHA512.HashData(CurveBytes, previous, resultSpan);
         }
     }
 
@@ -43,16 +35,17 @@ public sealed class Secp256K1HdKey : IBip32Deriver
 
     public void Derive(ref readonly Bip32Key parent, scoped ReadOnlySpan<byte> parentPublicKey, KeyPathElement index, ref Bip32Key result)
     {
-        var overlaps = parent.Span.Overlaps(result.Span);
-        var parentSpan = !overlaps
-            ? parent.Span
-            : stackalloc byte[64];
+        // in-place derivation: the parent key is still read after the result is written, so snapshot it
+        scoped ReadOnlySpan<byte> parentKey = parent.Key, parentCc = parent.ChainCode;
+        Span<byte> snapshot = stackalloc byte[Bip32Key.Size];
+        if (parentKey.Overlaps(result.Span))
+        {
+            parentKey.CopyTo(snapshot);
+            parentCc.CopyTo(snapshot[32..]);
+            parentKey = snapshot[..32];
+            parentCc = snapshot[32..];
+        }
 
-        if (overlaps)
-            parent.Span.CopyTo(parentSpan);
-
-        var parentKey = parentSpan[..32];
-        var parentCc  = parentSpan[32..];
         var resultSpan = result.Span;
 
         if (index.Hardened)

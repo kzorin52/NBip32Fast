@@ -25,9 +25,18 @@ public sealed class Ed25519HdKey : IBip32Deriver
     public void Derive(ref readonly Bip32Key parent, KeyPathElement index, ref Bip32Key result)
     {
         if (!index.Hardened)
-            throw new ArgumentException("Ed25519 soft derivation not yet implemented.", nameof(index));
+            throw new ArgumentException("SLIP-0010 ed25519 defines hardened derivation only.", nameof(index));
 
-        Bip32Utils.Bip32Hash(parent.ChainCode, index, 0x0, parent.Key, result.Span);
+        // in-place derivation: keep the HMAC key (parent chain code) out of the output buffer
+        scoped ReadOnlySpan<byte> chainCode = parent.ChainCode;
+        Span<byte> snapshot = stackalloc byte[32];
+        if (chainCode.Overlaps(result.Span))
+        {
+            chainCode.CopyTo(snapshot);
+            chainCode = snapshot;
+        }
+
+        Bip32Utils.Bip32Hash(chainCode, index, 0x0, parent.Key, result.Span);
     }
 
 

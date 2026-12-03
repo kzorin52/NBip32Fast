@@ -22,25 +22,14 @@ public sealed class NistP256HdKey : IBip32Deriver
     public void GetMasterKeyFromSeed(ReadOnlySpan<byte> seed, ref Bip32Key result)
     {
         var resultSpan = result.Span;
-
-        // Первая итерация: hash именно seed, любой длины
         HMACSHA512.HashData(CurveBytes, seed, resultSpan);
 
-        while (true)
+        // SLIP-0010: while I_L is 0 or >= n (probability 2^-32 for P-256), S := I and hash again
+        Span<byte> previous = stackalloc byte[Bip32Key.Size];
+        while (!IsValidKey(new UInt256(resultSpan[..32], isBigEndian: true)))
         {
-            var keyInt = new UInt256(resultSpan[..32], isBigEndian: true);
-            if (keyInt < N && !keyInt.IsZero) return;
-            
-            // ReSharper disable once StackAllocInsideLoop because of extremely low probability of hash to be >N
-            // probablity is around 2^-128
-            #pragma warning disable CA2014
-            Span<byte> retryData = stackalloc byte[33];
-            
-            // SLIP-0010 retry: HMAC(Curve, 0x01 || IR)
-            retryData[0] = 0x01;
-            resultSpan[32..].CopyTo(retryData[1..]);
-
-            HMACSHA512.HashData(CurveBytes, retryData, resultSpan);
+            resultSpan.CopyTo(previous);
+            HMACSHA512.HashData(CurveBytes, previous, resultSpan);
         }
     }
 
@@ -51,31 +40,36 @@ public sealed class NistP256HdKey : IBip32Deriver
 
     public void Derive(ref readonly Bip32Key parent, scoped ReadOnlySpan<byte> parentPublicKey, KeyPathElement index, ref Bip32Key result)
     {
-        var parentChainCode = !parent.Span.Overlaps(result.Span)
-            ? parent.Span[32..]
-            : stackalloc byte[32];
+        // in-place derivation: the chain code is still read after the result is written, so snapshot it
+        scoped ReadOnlySpan<byte> parentKeyBytes = parent.Key, parentChainCode = parent.ChainCode;
+        Span<byte> snapshot = stackalloc byte[Bip32Key.Size];
+        if (parentKeyBytes.Overlaps(result.Span))
+        {
+            parentKeyBytes.CopyTo(snapshot);
+            parentChainCode.CopyTo(snapshot[32..]);
+            parentKeyBytes = snapshot[..32];
+            parentChainCode = snapshot[32..];
+        }
 
-        if (parent.Span.Overlaps(result.Span))
-            parent.ChainCode.CopyTo(parentChainCode);
-
-        var parentKey = new UInt256(parent.Key, isBigEndian: true);
+        var parentKey = new UInt256(parentKeyBytes, isBigEndian: true);
         var resultSpan = result.Span;
 
         if (index.Hardened)
-            Bip32Utils.Bip32Hash(parent.ChainCode, index, 0x00, parent.Key, resultSpan);
+            Bip32Utils.Bip32Hash(parentChainCode, index, 0x00, parentKeyBytes, resultSpan);
         else if (parentPublicKey.IsEmpty)
-            Bip32Utils.Bip32SoftHash(parent.ChainCode, index, parent.Key, this, resultSpan);
+            Bip32Utils.Bip32SoftHash(parentChainCode, index, parentKeyBytes, this, resultSpan);
         else
-            Bip32Utils.Bip32SoftHash(parent.ChainCode, index, parentPublicKey, resultSpan);
+            Bip32Utils.Bip32SoftHash(parentChainCode, index, parentPublicKey, resultSpan);
 
         var key = resultSpan[..32];
-        var cc  = resultSpan[32..];
+        var cc = resultSpan[32..];
 
         while (true)
         {
             var keyInt = new UInt256(key, isBigEndian: true);
             UInt256.AddMod(keyInt, parentKey, N, out var res);
 
+            // SLIP-0010: if I_L >= n or the child key is 0, hash 0x01 || I_R || ser32(i) and retry
             if (keyInt >= N || res.IsZero)
             {
                 Bip32Utils.Bip32Hash(parentChainCode, index, 0x01, cc, resultSpan);
@@ -87,18 +81,32 @@ public sealed class NistP256HdKey : IBip32Deriver
         }
     }
 
-    public unsafe void GetPublic(ReadOnlySpan<byte> privateKey, Span<byte> publicKey)
+    /// <summary>Compressed SEC1 public key (33 bytes), via the platform's P-256 (OpenSSL / CNG / Apple).</summary>
+    public void GetPublic(ReadOnlySpan<byte> privateKey, Span<byte> publicKey)
     {
-        fixed (byte* secKey = privateKey, pubKey = publicKey)
+        ArgumentOutOfRangeException.ThrowIfLessThan(publicKey.Length, PublicKeySize, nameof(publicKey));
+
+        var d = privateKey.ToArray();
+        try
         {
-            NistP256Net.NistP256.private_to_public_key(secKey, pubKey);
+            using var ecdsa = ECDsa.Create(new ECParameters { Curve = ECCurve.NamedCurves.nistP256, D = d });
+            var q = ecdsa.ExportParameters(false).Q;
+            publicKey[0] = (byte)(0x02 | (q.Y![^1] & 1));
+            q.X.CopyTo(publicKey[1..]);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(d);
         }
     }
 
+    private static bool IsValidKey(in UInt256 key) => !key.IsZero && key < N;
+
     /*
-       | Method          | Mean       | Error    | StdDev   |
-       |---------------- |-----------:|---------:|---------:|
-       | BouncyCastlePub | 1,149.3 us | 12.76 us | 11.31 us |
-       | NativePub       |   143.1 us |  0.97 us |  0.90 us | // on rust-crypto/p256
+       | Method          | Mean       |
+       |---------------- |-----------:|
+       | BouncyCastlePub | 1,149.3 us |
+       | NativePub       |   143.1 us | // NistP256Net (rust-crypto/p256): no glibc Linux build
+       | ECDsa (OpenSSL) |    22.7 us | // used; Linux x64, Threadripper 7980X
      */
 }
